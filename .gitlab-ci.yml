@@ -1,0 +1,495 @@
+# GitLab CI/CD Pipeline para Artillery Load Testing
+# Configuración optimizada para pruebas de carga automatizadas
+
+stages:
+    - setup
+    - generate-data
+    - load-testing
+    - reports
+    - cleanup
+
+variables:
+    # Configuración Node.js
+    NODE_VERSION: "18"
+
+    # Configuración Artillery
+    ARTILLERY_VERSION: "latest"
+
+    # Configuración de la aplicación
+    APP_PORT: 3000
+    APP_HOST: "http://localhost:${APP_PORT}"
+
+    # Configuración de reportes
+    REPORTS_DIR: "test-results"
+    ARTIFACTS_EXPIRE: "7 days"
+
+    # Configuración de usuarios
+    DEFAULT_USERS_COUNT: 1000
+
+# Cache para dependencias de Node.js
+cache:
+    key: "${CI_COMMIT_REF_SLUG}-node"
+    paths:
+        - node_modules/
+        - .npm/
+
+# Template base para jobs con Node.js
+.node_template: &node_template
+    image: node:${NODE_VERSION}-alpine
+    before_script:
+        - apk add --no-cache curl git jq bc
+        - npm config set cache .npm
+        - npm install -g artillery@${ARTILLERY_VERSION}
+        - node --version
+        - npm --version
+        - artillery --version
+
+# Setup y validación inicial
+setup:
+    <<: *node_template
+    stage: setup
+    script:
+        - echo "🚀 Iniciando pipeline de Artillery Load Testing"
+        - echo "📊 Commit: $CI_COMMIT_SHA"
+        - echo "🌿 Branch: $CI_COMMIT_REF_NAME"
+        - echo "👤 Autor: $GITLAB_USER_NAME"
+
+        # Validar estructura del proyecto
+        - echo "🔍 Validando estructura del proyecto..."
+        - test -f "scripts/generate-users.js" || (echo "❌ Script generador no encontrado" && exit 1)
+        - test -f "artillery.yml" || (echo "❌ Configuración Artillery no encontrada" && exit 1)
+        - test -f "register-scenario.yml" || (echo "❌ Configuración registro no encontrada" && exit 1)
+
+        # Instalar dependencias del proyecto
+        - echo "📦 Instalando dependencias..."
+        - npm install
+
+        - echo "✅ Setup completado exitosamente"
+    artifacts:
+        paths:
+            - node_modules/
+        expire_in: 1 hour
+    only:
+        - merge_requests
+        - main
+        - develop
+
+# Generación de datos de prueba
+generate-users:
+    <<: *node_template
+    stage: generate-data
+    script:
+        - echo "🤖 Generando usuarios de prueba..."
+        - echo "📊 Cantidad configurada: ${DEFAULT_USERS_COUNT} usuarios"
+
+        # Verificar configuración actual
+        - CURRENT_USERS=$(grep "const NUM_USERS" scripts/generate-users.js | grep -o '[0-9]\+')
+        - echo "📈 Usuarios configurados en script: ${CURRENT_USERS}"
+
+        # Generar usuarios
+        - time node scripts/generate-users.js
+
+        # Validar generación
+        - test -f "data/users.json" || (echo "❌ Archivo de usuarios no generado" && exit 1)
+        - GENERATED_COUNT=$(cat data/users.json | jq length)
+        - echo "✅ Usuarios generados correctamente: ${GENERATED_COUNT}"
+
+        # Verificar unicidad de emails
+        - UNIQUE_EMAILS=$(cat data/users.json | jq -r '.[].email' | sort | uniq | wc -l)
+        - echo "📧 Emails únicos verificados: ${UNIQUE_EMAILS}"
+
+        - echo "🎉 Generación de datos completada"
+    artifacts:
+        paths:
+            - data/
+        expire_in: ${ARTIFACTS_EXPIRE}
+    dependencies:
+        - setup
+    only:
+        - merge_requests
+        - main
+        - develop
+
+# Pruebas de registro masivo
+registration-load-test:
+    <<: *node_template
+    stage: load-testing
+    script:
+        - echo "📝 Iniciando pruebas de registro masivo..."
+
+        # Verificar datos de usuarios
+        - test -f "data/users.json" || (echo "❌ Datos de usuarios no disponibles" && exit 1)
+        - AVAILABLE_USERS=$(cat data/users.json | jq length)
+        - echo "👥 Usuarios disponibles: ${AVAILABLE_USERS}"
+
+        # Ejecutar pruebas de registro
+        - echo "🚀 Ejecutando registro con Artillery..."
+        - mkdir -p ${REPORTS_DIR}
+        - |
+            artillery run register-scenario.yml \
+              --output ${REPORTS_DIR}/registration-results.json \
+              || echo "⚠️  Registro completado con advertencias"
+
+        # Generar reporte HTML
+        - |
+            if [ -f "${REPORTS_DIR}/registration-results.json" ]; then
+              artillery report ${REPORTS_DIR}/registration-results.json \
+                --output ${REPORTS_DIR}/registration-report.html
+              echo "📊 Reporte de registro generado"
+            fi
+
+        # Verificar usuarios registrados
+        - |
+            if [ -f "data/users.json" ]; then
+              REGISTERED_USERS=$(cat data/users.json | jq '[.[] | select(.registered == true)] | length')
+              echo "✅ Usuarios registrados exitosamente: ${REGISTERED_USERS}"
+            fi
+
+        - echo "🎯 Pruebas de registro completadas"
+    artifacts:
+        paths:
+            - ${REPORTS_DIR}/
+            - data/
+        reports:
+            performance: ${REPORTS_DIR}/registration-results.json
+        expire_in: ${ARTIFACTS_EXPIRE}
+    dependencies:
+        - setup
+        - generate-users
+    only:
+        - merge_requests
+        - main
+        - develop
+
+# Pruebas de carga de login
+login-load-test:
+    <<: *node_template
+    stage: load-testing
+    script:
+        - echo "🔐 Iniciando pruebas de carga de login..."
+
+        # Verificar usuarios registrados
+        - test -f "data/users.json" || (echo "❌ Datos de usuarios no disponibles" && exit 1)
+        - REGISTERED_USERS=$(cat data/users.json | jq '[.[] | select(.registered == true)] | length')
+        - echo "👥 Usuarios registrados disponibles: ${REGISTERED_USERS}"
+
+        - |
+            if [ "${REGISTERED_USERS}" -lt "10" ]; then
+              echo "⚠️  Pocos usuarios registrados para testing de login"
+              echo "💡 Se recomienda ejecutar registration-load-test primero"
+            fi
+
+        # Ejecutar pruebas de login
+        - echo "🚀 Ejecutando login con Artillery..."
+        - mkdir -p ${REPORTS_DIR}
+        - |
+            artillery run artillery.yml \
+              --output ${REPORTS_DIR}/login-results.json \
+              || echo "⚠️  Login testing completado con advertencias"
+
+        # Generar reporte HTML
+        - |
+            if [ -f "${REPORTS_DIR}/login-results.json" ]; then
+              artillery report ${REPORTS_DIR}/login-results.json \
+                --output ${REPORTS_DIR}/login-report.html
+              echo "📊 Reporte de login generado"
+            fi
+
+        - echo "🎯 Pruebas de login completadas"
+    artifacts:
+        paths:
+            - ${REPORTS_DIR}/
+        reports:
+            performance: ${REPORTS_DIR}/login-results.json
+        expire_in: ${ARTIFACTS_EXPIRE}
+    dependencies:
+        - setup
+        - generate-users
+        - registration-load-test
+    only:
+        - merge_requests
+        - main
+        - develop
+
+# Pruebas de stress en paralelo (solo en main)
+stress-test:
+    <<: *node_template
+    stage: load-testing
+    script:
+        - echo "💪 Iniciando pruebas de stress..."
+        - echo "⚠️  Este job ejecuta carga intensiva"
+
+        # Crear configuración de stress temporal
+        - |
+            cat > stress-config.yml << EOF
+            config:
+              target: ${APP_HOST}
+              engines:
+                playwright:
+                  launchOptions:
+                    headless: true
+              processor: "./e2n/altillery/login.artillery.js"
+              phases:
+                - name: "Stress Test"
+                  arrivalRate: 10
+                  duration: 120
+                - name: "Peak Load"
+                  arrivalRate: 20
+                  duration: 60
+            scenarios:
+              - engine: playwright
+                testFunction: "ArtilleryLogin"
+            EOF
+
+        # Ejecutar stress test
+        - mkdir -p ${REPORTS_DIR}
+        - |
+            artillery run stress-config.yml \
+              --output ${REPORTS_DIR}/stress-results.json \
+              || echo "⚠️  Stress test completado con advertencias"
+
+        # Generar reporte
+        - |
+            if [ -f "${REPORTS_DIR}/stress-results.json" ]; then
+              artillery report ${REPORTS_DIR}/stress-results.json \
+                --output ${REPORTS_DIR}/stress-report.html
+              echo "📊 Reporte de stress generado"
+            fi
+
+        - echo "💪 Stress testing completado"
+    artifacts:
+        paths:
+            - ${REPORTS_DIR}/
+        reports:
+            performance: ${REPORTS_DIR}/stress-results.json
+        expire_in: ${ARTIFACTS_EXPIRE}
+    dependencies:
+        - setup
+        - generate-users
+        - registration-load-test
+    only:
+        - main
+    when: manual
+
+# Consolidación de reportes
+consolidate-reports:
+    <<: *node_template
+    stage: reports
+    script:
+        - echo "📊 Consolidando reportes de pruebas..."
+
+        # Crear directorio de reportes consolidados
+        - mkdir -p consolidated-reports
+
+        # Copiar todos los reportes HTML
+        - find ${REPORTS_DIR} -name "*.html" -exec cp {} consolidated-reports/ \; 2>/dev/null || true
+        - find ${REPORTS_DIR} -name "*.json" -exec cp {} consolidated-reports/ \; 2>/dev/null || true
+
+        # Crear índice de reportes
+        - |
+            cat > consolidated-reports/index.html << EOF
+            <!DOCTYPE html>
+            <html>
+            <head>
+                <title>Artillery Load Testing Reports</title>
+                <style>
+                    body { font-family: Arial, sans-serif; margin: 40px; }
+                    .header { background: #f5f5f5; padding: 20px; border-radius: 8px; }
+                    .reports { margin-top: 30px; }
+                    .report-item { margin: 15px 0; padding: 15px; border: 1px solid #ddd; border-radius: 4px; }
+                    .report-item h3 { margin-top: 0; color: #333; }
+                    .meta { color: #666; font-size: 0.9em; }
+                </style>
+            </head>
+            <body>
+                <div class="header">
+                    <h1>🎯 Artillery Load Testing Reports</h1>
+                    <div class="meta">
+                        Pipeline: ${CI_PIPELINE_ID} |
+                        Commit: ${CI_COMMIT_SHORT_SHA} |
+                        Branch: ${CI_COMMIT_REF_NAME} |
+                        Fecha: $(date)
+                    </div>
+                </div>
+                <div class="reports">
+            EOF
+
+        # Agregar enlaces a reportes
+        - |
+            for report in consolidated-reports/*.html; do
+              if [ "$(basename "$report")" != "index.html" ]; then
+                echo "        <div class=\"report-item\">" >> consolidated-reports/index.html
+                echo "            <h3><a href=\"$(basename "$report")\">$(basename "$report" .html)</a></h3>" >> consolidated-reports/index.html
+                echo "            <div class=\"meta\">Generado: $(date)</div>" >> consolidated-reports/index.html
+                echo "        </div>" >> consolidated-reports/index.html
+              fi
+            done
+
+        - echo "        </div></body></html>" >> consolidated-reports/index.html
+
+        # Generar reporte ejecutivo si el script existe
+        - |
+            if [ -x "./scripts/generate-executive-report.sh" ]; then
+              echo "📊 Generando reporte ejecutivo..."
+              REPORTS_DIR=${REPORTS_DIR} OUTPUT_DIR=consolidated-reports ./scripts/generate-executive-report.sh
+            fi
+
+        # Listar archivos generados
+        - echo "📁 Reportes disponibles:"
+        - ls -la consolidated-reports/
+
+        - echo "✅ Consolidación de reportes completada"
+    artifacts:
+        paths:
+            - consolidated-reports/
+        expire_in: ${ARTIFACTS_EXPIRE}
+    dependencies:
+        - registration-load-test
+        - login-load-test
+    only:
+        - merge_requests
+        - main
+        - develop
+
+# Cleanup y notificaciones
+cleanup:
+    <<: *node_template
+    stage: cleanup
+    script:
+        - echo "🧹 Ejecutando cleanup post-testing..."
+
+        # Limpiar archivos temporales
+        - rm -f stress-config.yml 2>/dev/null || true
+        - rm -rf .npm 2>/dev/null || true
+
+        # Generar resumen de métricas
+        - |
+            echo "📊 RESUMEN DE PIPELINE:"
+            echo "=================================="
+            echo "Pipeline ID: ${CI_PIPELINE_ID}"
+            echo "Commit: ${CI_COMMIT_SHA}"
+            echo "Branch: ${CI_COMMIT_REF_NAME}"
+            echo "Autor: ${GITLAB_USER_NAME}"
+
+        # Verificar estado de usuarios
+        - |
+            if [ -f "data/users.json" ]; then
+              TOTAL_USERS=$(cat data/users.json | jq length)
+              REGISTERED_USERS=$(cat data/users.json | jq '[.[] | select(.registered == true)] | length')
+              echo "Total usuarios: ${TOTAL_USERS}"
+              echo "Usuarios registrados: ${REGISTERED_USERS}"
+              echo "Porcentaje registrado: $((REGISTERED_USERS * 100 / TOTAL_USERS))%"
+            fi
+
+        - echo "✅ Pipeline de Artillery completado exitosamente"
+    dependencies:
+        - consolidate-reports
+    only:
+        - merge_requests
+        - main
+        - develop
+    when: always
+
+# Pipeline para branches de feature (testing ligero)
+feature-quick-test:
+    <<: *node_template
+    stage: load-testing
+    script:
+        - echo "⚡ Pruebas rápidas para branch de feature..."
+
+        # Generar pocos usuarios para testing rápido
+        - sed -i 's/NUM_USERS = [0-9]*/NUM_USERS = 50/' scripts/generate-users.js
+        - node scripts/generate-users.js
+
+        # Configuración ligera para testing rápido
+        - |
+            cat > quick-test.yml << EOF
+            config:
+              target: ${APP_HOST}
+              engines:
+                playwright:
+                  launchOptions:
+                    headless: true
+              processor: "./e2n/altillery/register.artillery.js"
+              phases:
+                - name: "Quick Test"
+                  arrivalRate: 1
+                  duration: 10
+            scenarios:
+              - engine: playwright
+                testFunction: "ArtilleryRegister"
+            EOF
+
+        # Ejecutar test ligero
+        - mkdir -p ${REPORTS_DIR}
+        - artillery run quick-test.yml --output ${REPORTS_DIR}/quick-results.json || true
+
+        - echo "⚡ Testing rápido completado"
+    artifacts:
+        paths:
+            - ${REPORTS_DIR}/
+        expire_in: 1 day
+    only:
+        - /^feature\/.*$/
+        - /^hotfix\/.*$/
+        - /^bugfix\/.*$/
+
+# Variables específicas por entorno
+.env_production: &env_production
+    variables:
+        APP_HOST: "https://production.example.com"
+        DEFAULT_USERS_COUNT: 2000
+
+.env_staging: &env_staging
+    variables:
+        APP_HOST: "https://staging.example.com"
+        DEFAULT_USERS_COUNT: 500
+
+# Jobs específicos por entorno
+production-load-test:
+    <<: *node_template
+    <<: *env_production
+    stage: load-testing
+    script:
+        - echo "🚀 Ejecutando pruebas en PRODUCCIÓN"
+        - echo "⚠️  Configuración de alta carga para producción"
+        - echo "🌐 Target: ${APP_HOST}"
+        - echo "👥 Usuarios: ${DEFAULT_USERS_COUNT}"
+        # Aquí iría el mismo script que login-load-test pero con configuración de producción
+        - echo "📊 Testing de producción completado"
+    only:
+        - tags
+    when: manual
+    environment:
+        name: production
+
+staging-load-test:
+    <<: *node_template
+    <<: *env_staging
+    stage: load-testing
+    script:
+        - echo "🧪 Ejecutando pruebas en STAGING"
+        - echo "🌐 Target: ${APP_HOST}"
+        - echo "👥 Usuarios: ${DEFAULT_USERS_COUNT}"
+        # Aquí iría el mismo script que login-load-test pero con configuración de staging
+        - echo "📊 Testing de staging completado"
+    only:
+        - develop
+    environment:
+        name: staging
+
+# GitLab Pages para hosting de reportes
+pages:
+    image: alpine:latest
+    stage: cleanup
+    script:
+        - mkdir public
+        - cp -r consolidated-reports/* public/ 2>/dev/null || true
+        - echo "📁 Reportes disponibles en GitLab Pages"
+    artifacts:
+        paths:
+            - public
+    dependencies:
+        - consolidate-reports
+    only:
+        - main

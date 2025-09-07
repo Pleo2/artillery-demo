@@ -311,121 +311,203 @@ phases:
 const domain = "empresa.com"; // Cambiar dominio personalizado
 ```
 
-### **Integración CI/CD**
+### **Integración CI/CD con GitLab**
 
-#### **GitHub Actions**
+#### **GitLab CI/CD Pipeline Completo**
+
+Configuración empresarial avanzada con `.gitlab-ci.yml`:
 
 ```yaml
-# .github/workflows/load-test.yml
-name: Load Testing
-on:
-    pull_request:
-        branches: [main]
+# Pipeline optimizado para Artillery Load Testing
+stages:
+    - setup
+    - generate-data
+    - load-testing
+    - reports
+    - cleanup
 
-jobs:
-    load-test:
-        runs-on: ubuntu-latest
-        steps:
-            - uses: actions/checkout@v3
-            - uses: actions/setup-node@v3
-              with:
-                  node-version: "18"
+variables:
+    NODE_VERSION: "18"
+    ARTILLERY_VERSION: "latest"
+    APP_HOST: "http://localhost:3000"
+    DEFAULT_USERS_COUNT: 1000
 
-            - name: Install dependencies
-              run: npm install -g artillery
+# Template base para jobs
+.node_template: &node_template
+    image: node:${NODE_VERSION}-alpine
+    before_script:
+        - apk add --no-cache curl git jq
+        - npm install -g artillery@${ARTILLERY_VERSION}
+        - npm install
 
-            - name: Start application
-              run: npm start &
+# Generación de datos de prueba
+generate-users:
+    <<: *node_template
+    stage: generate-data
+    script:
+        - echo "🤖 Generando ${DEFAULT_USERS_COUNT} usuarios..."
+        - time node scripts/generate-users.js
+        - GENERATED=$(cat data/users.json | jq length)
+        - echo "✅ ${GENERATED} usuarios generados"
+    artifacts:
+        paths: [data/]
+        expire_in: 7 days
 
-            - name: Wait for app
-              run: sleep 30
+# Pruebas de registro masivo
+registration-test:
+    <<: *node_template
+    stage: load-testing
+    script:
+        - echo "📝 Ejecutando registro masivo..."
+        - mkdir -p test-results
+        - artillery run register-scenario.yml --output test-results/registration.json
+        - artillery report test-results/registration.json --output test-results/registration.html
+    artifacts:
+        paths: [test-results/]
+        reports:
+            performance: test-results/registration.json
 
-            - name: Run load tests
-              run: |
-                  node scripts/generate-users.js
-                  artillery run register-scenario.yml
-                  artillery run artillery.yml
+# Pruebas de carga de login
+login-test:
+    <<: *node_template
+    stage: load-testing
+    script:
+        - echo "🔐 Ejecutando pruebas de login..."
+        - artillery run artillery.yml --output test-results/login.json
+        - artillery report test-results/login.json --output test-results/login.html
+    artifacts:
+        paths: [test-results/]
+        reports:
+            performance: test-results/login.json
 
-            - name: Upload reports
-              uses: actions/upload-artifact@v3
-              with:
-                  name: load-test-reports
-                  path: test-results/
+# Consolidación de reportes
+reports:
+    <<: *node_template
+    stage: reports
+    script:
+        - echo "📊 Generando dashboard ejecutivo..."
+        - ./scripts/generate-executive-report.sh
+    artifacts:
+        paths: [reports/]
+        expire_in: 30 days
 ```
 
-#### **Jenkins Pipeline**
+#### **Características Avanzadas de la Pipeline**
 
-````groovy
-pipeline {
-    agent any
+**🎯 Triggers Inteligentes:**
 
-    stages {
-        stage('Setup') {
-            steps {
-                sh 'npm install -g artillery'
-                sh 'npm install'
-            }
-        }
+```yaml
+# Configuración por tipo de branch
+only:
+    - merge_requests # MRs: Testing completo
+    - main # Main: Testing + reportes ejecutivos
+    - develop # Develop: Testing continuo
 
-        stage('Generate Users') {
-            steps {
-                sh 'node scripts/generate-users.js'
-            }
-        }
+# Testing rápido para features
+feature-quick-test:
+    only: [/^feature\/.*$/]
+    script:
+        - sed -i 's/NUM_USERS = [0-9]*/NUM_USERS = 50/' scripts/generate-users.js
+        - artillery run quick-config.yml
+```
 
-        stage('Load Testing') {
-            parallel {
-                stage('Registration Test') {
-                    steps {
-                        sh 'artillery run register-scenario.yml'
-                    }
-                }
-                stage('Login Test') {
-                    steps {
-                        sh 'artillery run artillery.yml'
-                    }
-                }
-            }
-        }
+**📊 Reporting Avanzado:**
 
-        stage('Reports') {
-            steps {
-                publishHTML([
-                    allowMissing: false,
-                    alwaysLinkToLastBuild: true,
-                    keepAll: true,
-                    reportDir: 'test-results',
-                    reportFiles: '*.html',
-                    reportName: 'Load Test Report'
-                ])
-            }
-        }
-    }
-}
+```yaml
+# Métricas GitLab integradas
+artifacts:
+    reports:
+        performance: test-results/*.json # Métricas en GitLab UI
+    paths: [test-results/, reports/]
+    expire_in: 7 days
+
+# Dashboard personalizado
+pages:
+    script:
+        - cp -r reports/ public/
+    artifacts:
+        paths: [public/]
+    only: [main]
+```
+
+**🌍 Multi-Environment:**
+
+```yaml
+# Variables por entorno
+.env_production: &env_production
+    variables:
+        APP_HOST: "https://api.empresa.com"
+        DEFAULT_USERS_COUNT: 2000
+
+.env_staging: &env_staging
+    variables:
+        APP_HOST: "https://staging.empresa.com"
+        DEFAULT_USERS_COUNT: 500
+
+# Jobs específicos
+production-load-test:
+    <<: *env_production
+    when: manual # Ejecución manual en producción
+    only: [tags]
+```
+
+#### **Configuración de Variables**
+
+**En GitLab Project → Settings → CI/CD → Variables:**
+
+| Variable            | Valor             | Descripción              |
+| ------------------- | ----------------- | ------------------------ |
+| `ARTILLERY_VERSION` | `latest`          | Versión de Artillery     |
+| `NODE_VERSION`      | `18`              | Versión de Node.js       |
+| `APP_HOST`          | `https://app.com` | URL de la aplicación     |
+| `SLACK_WEBHOOK`     | `https://...`     | Notificaciones Slack     |
+| `USERS_COUNT_PROD`  | `5000`            | Usuarios para producción |
+
+#### **Optimizaciones de Performance**
+
+```yaml
+# Cache inteligente
+cache:
+    key: "${CI_COMMIT_REF_SLUG}-node"
+    paths:
+        - node_modules/
+        - .npm/
+    policy: pull-push
+
+# Paralelización
+load-testing:
+    parallel:
+        matrix:
+            - SCENARIO: [registration, login, stress]
+    script:
+        - artillery run ${SCENARIO}-scenario.yml
+```
 
 ## 📈 Análisis de Resultados y Métricas
 
 ### **Métricas Clave de Rendimiento**
 
 #### **Core Web Vitals**
-- **FCP (First Contentful Paint)**: 16-108ms ✅ Excelente
-- **LCP (Largest Contentful Paint)**: 88-208ms ✅ Bueno
-- **CLS (Cumulative Layout Shift)**: 0 ✅ Perfecto
-- **FID (First Input Delay)**: 0.1-4.6ms ✅ Excelente
+
+-   **FCP (First Contentful Paint)**: 16-108ms ✅ Excelente
+-   **LCP (Largest Contentful Paint)**: 88-208ms ✅ Bueno
+-   **CLS (Cumulative Layout Shift)**: 0 ✅ Perfecto
+-   **FID (First Input Delay)**: 0.1-4.6ms ✅ Excelente
 
 #### **Métricas de Load Testing**
-- **TTFB (Time to First Byte)**: 1.6-88.7ms
-- **Response Time**: 295-876ms (promedio: 348ms)
-- **Success Rate**: 100% (0 errores en 370 pruebas)
-- **Throughput**: 5+ RPS sostenido
+
+-   **TTFB (Time to First Byte)**: 1.6-88.7ms
+-   **Response Time**: 295-876ms (promedio: 348ms)
+-   **Success Rate**: 100% (0 errores en 370 pruebas)
+-   **Throughput**: 5+ RPS sostenido
 
 #### **Interpretación Ejecutiva**
 
-| Rango | Interpretación | Acción Requerida |
-|-------|---------------|------------------|
-| **Verde** (0-100ms) | Rendimiento óptimo | ✅ Mantener |
-| **Amarillo** (100-300ms) | Rendimiento aceptable | ⚠️ Monitorear |
-| **Rojo** (+300ms) | Requiere optimización | ❌ Investigar |
+| Rango                    | Interpretación        | Acción Requerida |
+| ------------------------ | --------------------- | ---------------- |
+| **Verde** (0-100ms)      | Rendimiento óptimo    | ✅ Mantener      |
+| **Amarillo** (100-300ms) | Rendimiento aceptable | ⚠️ Monitorear    |
+| **Rojo** (+300ms)        | Requiere optimización | ❌ Investigar    |
 
 ### **Reportes Automáticos**
 
@@ -436,7 +518,7 @@ artillery report report.json --output report.html
 
 # Ver reporte en navegador
 open report.html
-````
+```
 
 ### **Alertas y Umbrales**
 

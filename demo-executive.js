@@ -227,7 +227,7 @@ async function showExecutiveSummary() {
     logExecutive('   • ROI inmediato en calidad de software', 'cyan');
 
     console.log('\n🚀 PRÓXIMOS PASOS:');
-    logExecutive('   1. Implementación en pipeline CI/CD', 'blue');
+    logExecutive('   1. Implementación en GitLab CI/CD pipeline', 'blue');
     logExecutive('   2. Configuración para entornos específicos', 'blue');
     logExecutive('   3. Escalamiento a 10,000+ usuarios virtuales', 'blue');
     logExecutive('   4. Integración con monitoreo empresarial', 'blue');
