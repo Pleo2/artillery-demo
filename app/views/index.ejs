@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title><%= title %></title>
+    <style>
+      body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, Cantarell, 'Open Sans', 'Helvetica Neue', sans-serif; margin: 2rem; }
+      .container { max-width: 480px; margin: 0 auto; }
+      form { display: grid; gap: .75rem; margin-bottom: 2rem; }
+      input { padding: .5rem .75rem; font-size: 1rem; }
+      button { padding: .5rem .75rem; font-size: 1rem; cursor: pointer; }
+      h2 { margin-top: 2rem; }
+      .card { border: 1px solid #ddd; padding: 1rem; border-radius: 8px; }
+      .alert { padding: .75rem 1rem; border-radius: 6px; margin-top: .5rem; }
+      .alert.error { background: #fdecea; color: #611a15; border: 1px solid #f5c6cb; }
+      .alert.success { background: #edf7ed; color: #1e4620; border: 1px solid #c3e6cb; }
+      .actions { display: flex; gap: .5rem; align-items: center; justify-content: space-between; }
+      .muted { color: #555; font-size: .9rem; }
+    </style>
+  </head>
+  <body>
+    <div class="container">
+      <h1>Demo Auth</h1>
+      <div class="card">
+        <h2>Registro</h2>
+        <form method="post" action="/auth/register">
+          <input name="email" type="email" placeholder="Email" required />
+          <input name="password" type="password" placeholder="Password" required />
+          <button type="submit">Crear cuenta</button>
+        </form>
+
+        <h2>Login</h2>
+        <form method="post" action="/auth/login" novalidate>
+          <input name="email" type="email" placeholder="Email" required />
+          <input name="password" type="password" placeholder="Password" required />
+          <div class="actions">
+            <button type="submit">Entrar</button>
+            <span class="muted">El acceso exitoso te llevará al área segura.</span>
+          </div>
+        </form>
+        <% if (typeof message !== 'undefined' && message) { %>
+          <div class="alert <%= message.type %>"><%= message.text %></div>
+        <% } %>
+      </div>
+    </div>
+  </body>
+  </html>
+

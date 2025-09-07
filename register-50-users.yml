@@ -1,0 +1,17 @@
+config:
+  target: http://localhost:3000
+  engines:
+    playwright:
+      launchOptions:
+        headless: true
+  processor: "./e2n/altillery/register.artillery.js"
+
+  phases:
+    # Registro de 50 usuarios en total
+    - name: "Registro 50 Usuarios"
+      arrivalRate: 2    # 2 usuarios por segundo
+      duration: 25      # durante 25 segundos = 50 usuarios
+
+scenarios:
+  - engine: playwright
+    testFunction: "ArtilleryRegister"
